@@ -115,3 +115,33 @@ assert.equal(paintQuote.total, run('calculate(initial)').total + 19800);
 assert.equal(run('fixedTotalFor({ ...initial, paint: 66 })'), paintQuote.total - paintQuote.list[0].amount);
 assert.equal(run('calculate({ ...initial, paint: 66, targetTotal: 250000 })').total, 250000);
 console.log('PASS: frame painting price, description and target-total calculation');
+
+// Picket gaps are per-section specifications, not an unapproved price modifier.
+for (const [material, min, standard] of [['picket_single', 1, 3], ['picket_chess', 4, 7]]) {
+  assert.deepEqual(run(`gapSettingsFor('${material}')`), { min, step: 0.5, defaultValue: standard });
+  const base = `{ ...initial, material:'${material}', fencePrice:3000 }`;
+  const original = run(`calculate(${base})`);
+  assert.match(original.list[0].details[0], new RegExp(`зазор ${standard} см`));
+  for (const gap of [min, min + 0.5, standard, standard + 0.5, 12.5]) {
+    const changed = run(`calculate({ ...${base}, gapCm:${gap} })`);
+    assert.ok(changed.list[0].details[0].includes(`зазор ${String(gap).replace('.', ',')} см`));
+    assert.equal(changed.total, original.total);
+    assert.equal(changed.list[0].unitPrice, original.list[0].unitPrice);
+    assert.equal(run(`calculate({ ...${base}, gapCm:${gap}, targetTotal:300000 })`).total, 300000);
+  }
+  for (const invalid of ["''", 'undefined', 'null', 'NaN', 'Infinity', String(min - 0.5), String(min + 0.1)]) {
+    assert.equal(run(`gapFor('${material}', ${invalid})`), standard);
+  }
+}
+for (const material of ['profile_one', 'profile_two', 'mesh3d', 'chainlink', 'frame', 'picket_double_single']) {
+  assert.equal(run(`gapSettingsFor('${material}')`), null);
+}
+const differentGaps = `{ ...initial, material:'picket_single', fencePrice:3000, gapCm:1.5, extraSections:[{id:'chess', material:'picket_chess', height:'2', length:20, fencePrice:4000, gapCm:4.5}] }`;
+const gapQuote = run(`calculate(${differentGaps})`);
+assert.match(gapQuote.list[0].details[0], /зазор 1,5 см/);
+assert.match(gapQuote.list[1].details[0], /зазор 4,5 см/);
+assert.equal(run(`calculate(JSON.parse(JSON.stringify(${differentGaps})))`).list[1].details[0], gapQuote.list[1].details[0]);
+assert.ok(source.includes('min={settings.min} step={settings.step}'));
+assert.ok(source.includes('gapInput(s.material, s.gapCm'));
+assert.ok(source.includes('gapInput(section.material, section.gapCm'));
+console.log('PASS: 1cm/4cm minimum gaps, 0.5cm steps, 3cm/7cm defaults, per-section persistence, legacy drafts and unchanged prices');

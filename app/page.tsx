@@ -25,10 +25,10 @@ type PriceCatalog = Record<string, number>;
 type Wicket = 'adjacent' | 'separate' | 'none';
 type GateCount = number | '';
 type SwingGate = { id: string; width: string; count: GateCount; price: number | '' };
-type FenceSection = { id: string; material: Material; height: string; length: number | ''; fencePrice: number | '' };
+type FenceSection = { id: string; material: Material; height: string; length: number | ''; fencePrice: number | ''; gapCm?: number | '' };
 type NumericKey = 'length' | 'fencePrice' | 'targetTotal' | 'swingPrice' | 'slidingPrice' | 'swingCount' | 'slidingCount' | 'wicketPrice' | 'wicketCount' | 'deliveryPrice' | 'extension' | 'paint' | 'gravel' | 'pTrim';
 type State = {
-  extraSections: FenceSection[]; targetSection: string;
+  extraSections: FenceSection[]; targetSection: string; gapCm?: number | '';
   mode: 'standard' | 'fence'; material: Material; height: string; length: number; fencePrice: number; targetTotal: number;
   swingEnabled: boolean; swingWidth: string; swingPrice: number; swingCount: GateCount; extraSwingGates?: SwingGate[];
   slidingEnabled: boolean; slidingAutomation: boolean; slidingWidth: string; slidingPrice: number; slidingCount: GateCount;
@@ -52,13 +52,19 @@ const numericRules: Record<NumericKey, { min: number; integer?: boolean; blankWh
   swingCount: { min: 1, integer: true }, slidingCount: { min: 1, integer: true }, wicketCount: { min: 1, integer: true }, wicketPrice: { min: 0, blankWhenZero: true },
   deliveryPrice: { min: 0, blankWhenZero: true }, extension: { min: 0 }, paint: { min: 0 }, gravel: { min: 0 }, pTrim: { min: 0 },
 };
-const money = (value: number) => new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(value) + ' руб.';
+const money = (value: number) => new Intl.NumberFormat('ru-RU', { maximumSignificantDigits: 21 }).format(value) + ' руб.';
 const gateCount = (value: GateCount) => typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : 1;
 const rate = (prices: PriceCatalog | null, key: string) => Number(prices?.[key]) || 0;
 const swingGatesFor = (s: State): SwingGate[] => s.swingEnabled ? [{ id: 'first', width: s.swingWidth, count: s.swingCount, price: s.swingPrice }, ...(s.extraSwingGates ?? [])] : [];
 const swingUnitFor = (gate: SwingGate, prices: PriceCatalog | null): number | null => Number(gate.price) > 0 ? Number(gate.price) : gate.width === '5' ? rate(prices, 'swing_5') : ['3', '3.5', '4'].includes(gate.width) ? rate(prices, 'swing_3_4') : null;
 const materialPriceKey = (material: Material, height: string) => (materials[material].priceKeys as Record<string, string>)[height] || '';
-const sectionsFor = (s: State): FenceSection[] => [{ id: 'first', material: s.material, height: s.height, length: s.length, fencePrice: s.fencePrice }, ...s.extraSections];
+const gapSettingsFor = (material: Material) => material === 'picket_single' ? { min: 1, step: 0.5, defaultValue: 3 } : material === 'picket_chess' ? { min: 4, step: 0.5, defaultValue: 7 } : null;
+const gapFor = (material: Material, value?: number | '') => {
+  const settings = gapSettingsFor(material);
+  if (!settings) return 3;
+  return typeof value === 'number' && Number.isFinite(value) && value >= settings.min && Number.isInteger(value * 2) ? value : settings.defaultValue;
+};
+const sectionsFor = (s: State): FenceSection[] => [{ id: 'first', material: s.material, height: s.height, length: s.length, fencePrice: s.fencePrice, gapCm: s.gapCm }, ...s.extraSections];
 const totalLengthFor = (s: State) => sectionsFor(s).reduce((sum, section) => sum + Number(section.length), 0);
 // Old drafts used 1.8 as an alias for the 1.7 tariff. Correct the editable copy,
 // leaving the saved snapshot untouched until a new variant is created.
@@ -96,7 +102,7 @@ const fixedTotalFor = (s: State, prices: PriceCatalog | null) => {
   total += s.extension * 300 + s.paint * 300 + s.gravel * 300 + s.pTrim * 250;
   return total;
 };
-const fenceSpec = (material: Material, height: string) => {
+const fenceSpec = (material: Material, height: string, gapCm?: number | '') => {
   const h = height.replace('.', ',');
   const post = String(Number(height) + 1).replace('.', ',');
   const standardPosts = 'столбы L-' + post + ' м, 60×60, толщина стенки 2 мм;';
@@ -110,7 +116,7 @@ const fenceSpec = (material: Material, height: string) => {
     const chess = material === 'picket_chess';
     const twoSided = material !== 'picket_single';
     return { title: 'Забор из евроштакетника, покрытие ' + (twoSided ? 'двухстороннее' : 'одностороннее') + '; высота Н-' + h + ' м; 2 лаги.', details: [
-      'евроштакетник М-образный, 0,4 мм, RAL 7024, зазор ' + (chess ? '7' : '3') + ' см, порядок ' + (chess ? 'Шахматный' : 'Обычный') + ';', standardPosts, 'лаги 40×20, толщина стенки 1,5 мм;', 'пластиковые заглушки на столбах;', 'саморезы в цвет евроштакетника;', 'забивание столбов на глубину 1,2 м с шагом 2,5 м;', twoSided ? 'покраска каркаса: Эмаль Dali 3в1.' : 'грунтовка ГФ-021 светло-серого цвета.'
+      'евроштакетник М-образный, 0,4 мм, RAL 7024, зазор ' + String(gapFor(material, gapCm)).replace('.', ',') + ' см, порядок ' + (chess ? 'Шахматный' : 'Обычный') + ';', standardPosts, 'лаги 40×20, толщина стенки 1,5 мм;', 'пластиковые заглушки на столбах;', 'саморезы в цвет евроштакетника;', 'забивание столбов на глубину 1,2 м с шагом 2,5 м;', twoSided ? 'покраска каркаса: Эмаль Dali 3в1.' : 'грунтовка ГФ-021 светло-серого цвета.'
     ] };
   }
   if (material === 'mesh3d') {
@@ -125,7 +131,7 @@ const calculateQuote = (s: State, prices: PriceCatalog | null) => {
     const list: Line[] = [];
     const sections = sectionsFor(s);
     for (const section of sections) {
-      const fence = fenceSpec(section.material, section.height);
+      const fence = fenceSpec(section.material, section.height, section.gapCm);
       const unit = sectionUnit(section, prices);
       list.push({ ...fence, unit: 'м.п.', quantity: Number(section.length), unitPrice: unit, amount: Number(section.length) * unit, manual: Number(section.fencePrice) > 0 });
     }
@@ -370,7 +376,10 @@ export default function Home() {
       let valueX = padding + columns[0];
       values.forEach((value, index) => {
         const columnWidth = columns[index + 1];
-        drawCellLines([value], valueX + columnWidth / 2, y + rowHeight / 2 + 5, index === 3 ? '700 19px Arial' : '19px Arial', '#102d64', 'center');
+        const weight = index === 3 ? '700 ' : '';
+        context.font = `${weight}19px Arial`;
+        const fontSize = Math.min(19, 19 * (columnWidth - 12) / Math.max(1, context.measureText(value).width));
+        drawCellLines([value], valueX + columnWidth / 2, y + rowHeight / 2 + 5, `${weight}${fontSize}px Arial`, '#102d64', 'center');
         valueX += columnWidth;
       });
       y += rowHeight;
@@ -442,6 +451,10 @@ export default function Home() {
     return next;
   };
   const numericInput = (label: string, key: NumericKey, placeholder?: string) => <label>{label}<input id={'field-' + key} type="number" min={numericRules[key].min} step={numericRules[key].integer ? '1' : 'any'} inputMode={numericRules[key].integer ? 'numeric' : 'decimal'} placeholder={placeholder} value={numericValue(key)} onChange={event => updateNumber(key, event.target.value)} onBlur={() => normalizeInput(key)} /></label>;
+  const gapInput = (material: Material, value: number | '' | undefined, onChange: (gap: number | '') => void) => {
+    const settings = gapSettingsFor(material);
+    return settings && <label>Зазор, см<input type="number" min={settings.min} step={settings.step} inputMode="decimal" required value={value ?? settings.defaultValue} onChange={event => onChange(event.target.value === '' ? '' : Number(event.target.value))} onBlur={() => onChange(gapFor(material, value))} /></label>;
+  };
   const price = (label: string, key: 'fencePrice' | 'swingPrice' | 'slidingPrice' | 'wicketPrice' | 'deliveryPrice', placeholder: string) => <label>{label}<input id={'field-' + key} type="number" min="0" step="any" inputMode="decimal" placeholder={placeholder} value={numericValue(key)} onChange={event => updateNumber(key, event.target.value)} onBlur={() => normalizeInput(key)} /><span className="hint">Необязательно: пустое поле использует цену прайса или правило расчёта.</span></label>;
   const needsManualPrice = (width: string, value: number) => !['3', '3.5', '4', '5'].includes(width) && value <= 0;
   const validationMessage = (next: State) => {
@@ -524,14 +537,15 @@ export default function Home() {
   return <main className="app"><header className="head"><span className="mark">⌁</span><div><small>Локальный расчёт</small><h1>Смета забора</h1></div></header>
     <section className="hero"><span>Предварительная смета</span><b>{prices ? money(quote.total) : 'Загрузка…'}</b></section><form onSubmit={submit}>
     <section className="card mode-card"><small>Режим расчёта</small><label>Выберите режим<select value={s.mode} onChange={event => set('mode', event.target.value as State['mode'])}><option value="standard">Полная смета</option><option value="fence">Только забор</option></select></label><p className="hint">{s.mode === 'fence' ? 'В этом режиме не учитываются ворота, калитка и допработы. Доставка рассчитывается по длине участка.' : 'Настройте состав и при необходимости замените цены прайса своими.'}</p></section>
-    <section className="card fence-card"><small>01 · Участок забора</small><label>Материал<select value={s.material} onChange={event => { const material = event.target.value as Material; set('material', material); set('height', materials[material].heights[0]); }}>{Object.entries(materials).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}</select></label><div className="grid"><label>Высота, м<select value={s.height} onChange={event => set('height', event.target.value)}>{materials[s.material].heights.map(height => <option key={height} value={height}>{height.replace('.', ',')}</option>)}</select></label>{numericInput('Длина, м', 'length')}</div>{price('Своя цена забора за метр, руб.', 'fencePrice', 'Например, 2800')}</section>
+    <section className="card fence-card"><small>01 · Участок забора</small><label>Материал<select value={s.material} onChange={event => { const material = event.target.value as Material; setS(previous => ({ ...previous, material, height: materials[material].heights[0], gapCm: undefined })); }}>{Object.entries(materials).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}</select></label><div className="grid"><label>Высота, м<select value={s.height} onChange={event => set('height', event.target.value)}>{materials[s.material].heights.map(height => <option key={height} value={height}>{height.replace('.', ',')}</option>)}</select></label>{numericInput('Длина, м', 'length')}</div>{gapInput(s.material, s.gapCm, gap => set('gapCm', gap))}{price('Своя цена забора за метр, руб.', 'fencePrice', 'Например, 2800')}</section>
     {s.extraSections.map((section, index) => <section className="card fence-card" key={section.id}>
       <small>01 · Участок забора {index + 2}</small>
-      <label>Материал<select value={section.material} onChange={event => { const material = event.target.value as Material; updateSection(section.id, { material, height: materials[material].heights.includes(section.height as never) ? section.height : materials[material].heights[0] }); }}>{Object.entries(materials).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}</select></label>
+      <label>Материал<select value={section.material} onChange={event => { const material = event.target.value as Material; updateSection(section.id, { material, height: materials[material].heights.includes(section.height as never) ? section.height : materials[material].heights[0], gapCm: undefined }); }}>{Object.entries(materials).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}</select></label>
       <div className="grid">
         <label>Высота, м<select value={section.height} onChange={event => updateSection(section.id, { height: event.target.value })}>{materials[section.material].heights.map(height => <option key={height} value={height}>{height.replace('.', ',')}</option>)}</select></label>
         <label>Длина, м<input type="number" min="1" step="1" inputMode="numeric" required value={section.length} onChange={event => updateSection(section.id, { length: event.target.value === '' ? '' : Number(event.target.value) })} /></label>
       </div>
+      {gapInput(section.material, section.gapCm, gap => updateSection(section.id, { gapCm: gap }))}
       <label>Своя цена забора за метр, руб.<input type="number" min="0" step="any" inputMode="decimal" placeholder="По прайсу" value={section.fencePrice || ''} onChange={event => updateSection(section.id, { fencePrice: event.target.value === '' ? '' : Number(event.target.value) })} /><span className="hint">Необязательно: пустое поле использует цену прайса.</span></label>
       <button type="button" className="reset" onClick={() => setS(previous => ({ ...previous, extraSections: previous.extraSections.filter(item => item.id !== section.id), targetSection: previous.targetSection === section.id ? 'first' : previous.targetSection }))}>Удалить участок {index + 2}</button>
     </section>)}
