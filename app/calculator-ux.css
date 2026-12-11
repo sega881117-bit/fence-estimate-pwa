@@ -1,0 +1,7 @@
+.length-scope-note { margin: 0 2px 18px; color: #234976; font-size: 14px; line-height: 1.5; }
+.height-change-note, .applied-price-note { margin: 10px 0 0; color: #234976; font-size: 14px; line-height: 1.5; }
+.price-setting { margin-top: 16px; }
+.extras-options { margin-top: 12px; }
+.extras-options > summary { min-height: 44px; align-content: center; color: #234976; font-size: 14px; font-weight: 700; cursor: pointer; }
+.extras-options > summary span { font-weight: 400; }
+.result .quote-table header .quote-length-scope { margin: 16px 0 0; color: #102d64; font-size: 16px; font-weight: 700; line-height: 1.5; }

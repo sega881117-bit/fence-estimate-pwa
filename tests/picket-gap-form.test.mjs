@@ -113,3 +113,5 @@ tree = render();
 assert.equal(controls(tree, 'Зазор, см').length, 0);
 assert.equal(saved().length, 2);
 console.log('PASS: actual form controls/events, defaults, material switches, custom gaps, independent sections, quote text, save/fork/restore and reset');
+
+export { render, nodes, text, controls, button, change, states, context, storage };

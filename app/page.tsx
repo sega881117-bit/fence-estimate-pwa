@@ -2,20 +2,21 @@
 
 import './estimate.css';
 import './gate-fields.css';
+import './calculator-ux.css';
 
-import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { deriveFenceUnitPrice } from '../lib/target-fence-price.mjs';
 import { estimateMatches, estimateExpiresAt, isEstimateExpired, retainRecentEstimates } from '../lib/estimate-history.mjs';
 import { PRICE_CACHE_KEY, makeDefaultPriceCache, readPriceCache, needsPriceCheck, recordPriceCheck, acceptPriceUpdate, fetchPriceCatalog } from '../lib/price-cache.mjs';
 
 const PRICE_API = 'https://fence-prices.sega881117.workers.dev/v1/prices';
 const materials = {
-  profile_one: { label: 'Профлист односторонний', heights: ['1.8', '2'], priceKeys: { '1.8': 'profile_single_1_8', '2': 'profile_single_2_0' } },
-  profile_two: { label: 'Профлист двусторонний', heights: ['1.8', '2'], priceKeys: { '1.8': 'profile_double_1_8', '2': 'profile_double_2_0' } },
-  picket_single: { label: 'Евроштакетник, один ряд', heights: ['1.8', '2'], priceKeys: { '1.8': 'picket_single_1_8', '2': 'picket_single_2_0' } },
+  profile_one: { label: 'Профлист односторонний', heights: ['1.5', '1.8', '2', '2.2', '2.5', '3'], priceKeys: { '1.8': 'profile_single_1_8', '2': 'profile_single_2_0' } },
+  profile_two: { label: 'Профлист двусторонний', heights: ['1.5', '1.8', '2', '2.2', '2.5', '3'], priceKeys: { '1.8': 'profile_double_1_8', '2': 'profile_double_2_0' } },
+  picket_single: { label: 'Евроштакетник, один ряд', heights: ['1.5', '1.8', '2', '2.2', '2.5', '3'], priceKeys: { '1.8': 'picket_single_1_8', '2': 'picket_single_2_0' } },
   // В текущем утверждённом прайсе этой отдельной позиции нет: цену задают вручную.
-  picket_double_single: { label: 'Евроштакетник 2х сторонний, один ряд', heights: ['1.8', '2'], priceKeys: {} },
-  picket_chess: { label: 'Евроштакетник, шахматка', heights: ['1.8', '2'], priceKeys: { '1.8': 'picket_chess_1_8', '2': 'picket_chess_2_0' } },
+  picket_double_single: { label: 'Евроштакетник 2х сторонний, один ряд', heights: ['1.5', '1.8', '2', '2.2', '2.5', '3'], priceKeys: {} },
+  picket_chess: { label: 'Евроштакетник, шахматка', heights: ['1.5', '1.8', '2', '2.2', '2.5', '3'], priceKeys: { '1.8': 'picket_chess_1_8', '2': 'picket_chess_2_0' } },
   mesh3d: { label: '3D-сетка', heights: ['1.7', '2'], priceKeys: { '1.7': 'mesh3d_1_7', '2': 'mesh3d_2_0' } },
   chainlink: { label: 'Сетка-рабица', heights: ['1.8', '2'], priceKeys: { '1.8': 'chainlink_1_8', '2': 'chainlink_2_0' } },
   frame: { label: 'Каркас забора', heights: ['1.8', '2'], priceKeys: {} },
@@ -25,9 +26,10 @@ type PriceCatalog = Record<string, number>;
 type Wicket = 'adjacent' | 'separate' | 'none';
 type GateCount = number | '';
 type SwingGate = { id: string; width: string; count: GateCount; price: number | '' };
-type FenceSection = { id: string; material: Material; height: string; length: number | ''; fencePrice: number | ''; gapCm?: number | '' };
+type MetalOptions = { thickness?: '0.4' | '0.45' | '0.5'; wave?: 'С8' | 'С20' | 'С21' };
+type FenceSection = MetalOptions & { id: string; material: Material; height: string; length: number | ''; fencePrice: number | ''; gapCm?: number | '' };
 type NumericKey = 'length' | 'fencePrice' | 'targetTotal' | 'swingPrice' | 'slidingPrice' | 'swingCount' | 'slidingCount' | 'wicketPrice' | 'wicketCount' | 'deliveryPrice' | 'extension' | 'paint' | 'gravel' | 'pTrim';
-type State = {
+type State = MetalOptions & {
   extraSections: FenceSection[]; targetSection: string; gapCm?: number | '';
   mode: 'standard' | 'fence'; material: Material; height: string; length: number; fencePrice: number; targetTotal: number;
   swingEnabled: boolean; swingWidth: string; swingPrice: number; swingCount: GateCount; extraSwingGates?: SwingGate[];
@@ -52,20 +54,24 @@ const numericRules: Record<NumericKey, { min: number; integer?: boolean; blankWh
   swingCount: { min: 1, integer: true }, slidingCount: { min: 1, integer: true }, wicketCount: { min: 1, integer: true }, wicketPrice: { min: 0, blankWhenZero: true },
   deliveryPrice: { min: 0, blankWhenZero: true }, extension: { min: 0 }, paint: { min: 0 }, gravel: { min: 0 }, pTrim: { min: 0 },
 };
-const money = (value: number) => new Intl.NumberFormat('ru-RU', { maximumSignificantDigits: 21 }).format(value) + ' руб.';
+const money = (value: number) => new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 }).format(value) + ' руб.';
 const gateCount = (value: GateCount) => typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : 1;
 const rate = (prices: PriceCatalog | null, key: string) => Number(prices?.[key]) || 0;
 const swingGatesFor = (s: State): SwingGate[] => s.swingEnabled ? [{ id: 'first', width: s.swingWidth, count: s.swingCount, price: s.swingPrice }, ...(s.extraSwingGates ?? [])] : [];
 const swingUnitFor = (gate: SwingGate, prices: PriceCatalog | null): number | null => Number(gate.price) > 0 ? Number(gate.price) : gate.width === '5' ? rate(prices, 'swing_5') : ['3', '3.5', '4'].includes(gate.width) ? rate(prices, 'swing_3_4') : null;
 const materialPriceKey = (material: Material, height: string) => (materials[material].priceKeys as Record<string, string>)[height] || '';
+const heightForMaterial = (material: Material, height: string) => (materials[material].heights as readonly string[]).includes(height) ? height : material === 'mesh3d' ? '1.7' : '2';
+const LENGTH_SCOPE_NOTE = 'Метраж указан с учётом ворот и калиток — это общая длина ограждения.';
 const gapSettingsFor = (material: Material) => material === 'picket_single' ? { min: 1, step: 0.5, defaultValue: 3 } : material === 'picket_chess' ? { min: 4, step: 0.5, defaultValue: 7 } : null;
 const gapFor = (material: Material, value?: number | '') => {
   const settings = gapSettingsFor(material);
   if (!settings) return 3;
   return typeof value === 'number' && Number.isFinite(value) && value >= settings.min && Number.isInteger(value * 2) ? value : settings.defaultValue;
 };
-const sectionsFor = (s: State): FenceSection[] => [{ id: 'first', material: s.material, height: s.height, length: s.length, fencePrice: s.fencePrice, gapCm: s.gapCm }, ...s.extraSections];
+const sectionsFor = (s: State): FenceSection[] => [{ id: 'first', material: s.material, height: s.height, length: s.length, fencePrice: s.fencePrice, gapCm: s.gapCm, thickness: s.thickness, wave: s.wave }, ...s.extraSections];
 const totalLengthFor = (s: State) => sectionsFor(s).reduce((sum, section) => sum + Number(section.length), 0);
+const lengthCaptionFor = (s: State) => 'Общий метраж: ' + totalLengthFor(s).toLocaleString('ru-RU') + ' м, с учётом ворот и калиток.';
+const deliveryUnitFor = (s: State, prices: PriceCatalog | null) => rate(prices, totalLengthFor(s) <= 60 ? 'delivery_0_60' : totalLengthFor(s) <= 120 ? 'delivery_61_120' : 'delivery_121_plus');
 // Old drafts used 1.8 as an alias for the 1.7 tariff. Correct the editable copy,
 // leaving the saved snapshot untouched until a new variant is created.
 const normalizeMeshHeights = (state: State): State => ({
@@ -102,21 +108,26 @@ const fixedTotalFor = (s: State, prices: PriceCatalog | null) => {
   total += s.extension * 300 + s.paint * 300 + s.gravel * 300 + s.pTrim * 250;
   return total;
 };
-const fenceSpec = (material: Material, height: string, gapCm?: number | '') => {
+const fenceSpec = (material: Material, height: string, gapCm?: number | '', options: MetalOptions = {}) => {
   const h = height.replace('.', ',');
   const post = String(Number(height) + 1).replace('.', ',');
+  const tall = Number(height) >= 2.5;
+  const rails = height === '3' ? '4 лаги' : height === '2.5' ? '3 лаги' : '2 лаги';
+  const thickness = (options.thickness || '0.4').replace('.', ',');
+  const posts = tall ? 'столбы L-' + String(Number(height) + 1.5).replace('.', ',') + ' м, 80×80, толщина стенки 3 мм;' : null;
+  const installation = 'забивание столбов на глубину ' + (tall ? '1,5' : '1,2') + ' м с шагом 2,5 м;';
   const standardPosts = 'столбы L-' + post + ' м, 60×60, толщина стенки 2 мм;';
   if (material === 'profile_one' || material === 'profile_two') {
     const twoSided = material === 'profile_two';
-    return { title: 'Забор из профнастила, покрытие ' + (twoSided ? 'двухстороннее' : 'одностороннее') + '; высота Н-' + h + ' м; 2 лаги.', details: [
-      'профнастил С8, 0,4 мм, RAL 7024, НЛМК;', standardPosts, 'лаги 40×20, толщина стенки 1,5 мм;', 'пластиковые заглушки на столбах;', 'саморезы в цвет профнастила;', 'забивание столбов на глубину 1,2 м с шагом 2,5 м;', twoSided ? 'покраска каркаса: Эмаль Dali 3в1.' : 'грунтовка ГФ-021 светло-серого цвета.'
+    return { title: 'Забор из профнастила, покрытие ' + (twoSided ? 'двухстороннее' : 'одностороннее') + '; высота Н-' + h + ' м; ' + rails + '.', details: [
+      'профнастил ' + (options.wave || 'С8') + ', ' + thickness + ' мм, RAL 7024, НЛМК;', posts || standardPosts, 'лаги 40×20, толщина стенки 1,5 мм;', 'пластиковые заглушки на столбах;', 'саморезы в цвет профнастила;', installation, twoSided ? 'покраска каркаса: Эмаль Dali 3в1.' : 'грунтовка ГФ-021 светло-серого цвета.'
     ] };
   }
   if (material === 'picket_single' || material === 'picket_double_single' || material === 'picket_chess') {
     const chess = material === 'picket_chess';
     const twoSided = material !== 'picket_single';
-    return { title: 'Забор из евроштакетника, покрытие ' + (twoSided ? 'двухстороннее' : 'одностороннее') + '; высота Н-' + h + ' м; 2 лаги.', details: [
-      'евроштакетник М-образный, 0,4 мм, RAL 7024, зазор ' + String(gapFor(material, gapCm)).replace('.', ',') + ' см, порядок ' + (chess ? 'Шахматный' : 'Обычный') + ';', standardPosts, 'лаги 40×20, толщина стенки 1,5 мм;', 'пластиковые заглушки на столбах;', 'саморезы в цвет евроштакетника;', 'забивание столбов на глубину 1,2 м с шагом 2,5 м;', twoSided ? 'покраска каркаса: Эмаль Dali 3в1.' : 'грунтовка ГФ-021 светло-серого цвета.'
+    return { title: 'Забор из евроштакетника, покрытие ' + (twoSided ? 'двухстороннее' : 'одностороннее') + '; высота Н-' + h + ' м; ' + rails + '.', details: [
+      'евроштакетник М-образный, ' + thickness + ' мм, RAL 7024, зазор ' + String(gapFor(material, gapCm)).replace('.', ',') + ' см, порядок ' + (chess ? 'Шахматный' : 'Обычный') + ';', posts || standardPosts, 'лаги 40×20, толщина стенки 1,5 мм;', 'пластиковые заглушки на столбах;', 'саморезы в цвет евроштакетника;', installation, twoSided ? 'покраска каркаса: Эмаль Dali 3в1.' : 'грунтовка ГФ-021 светло-серого цвета.'
     ] };
   }
   if (material === 'mesh3d') {
@@ -131,7 +142,7 @@ const calculateQuote = (s: State, prices: PriceCatalog | null) => {
     const list: Line[] = [];
     const sections = sectionsFor(s);
     for (const section of sections) {
-      const fence = fenceSpec(section.material, section.height, section.gapCm);
+      const fence = fenceSpec(section.material, section.height, section.gapCm, section);
       const unit = sectionUnit(section, prices);
       list.push({ ...fence, unit: 'м.п.', quantity: Number(section.length), unitPrice: unit, amount: Number(section.length) * unit, manual: Number(section.fencePrice) > 0 });
     }
@@ -208,6 +219,7 @@ export default function Home() {
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [storageMessage, setStorageMessage] = useState('');
   const [deleted, setDeleted] = useState<SavedCalculation | null>(null);
+  const [heightChanges, setHeightChanges] = useState<Record<string, string>>({});
   useEffect(() => {
     try {
       const raw = localStorage.getItem(DRAFT_KEY);
@@ -305,6 +317,14 @@ export default function Home() {
   }, [ready, library, activeId, deleted]);
   const set = <K extends keyof State>(key: K, value: State[K]) => setS(previous => ({ ...previous, [key]: value }));
   const updateSection = (id: string, changes: Partial<FenceSection>) => setS(previous => ({ ...previous, extraSections: previous.extraSections.map(section => section.id === id ? { ...section, ...changes } : section) }));
+  const changeMaterial = (id: string, material: Material) => {
+    const section = sectionsFor(s).find(item => item.id === id);
+    if (!section) return;
+    const height = heightForMaterial(material, section.height);
+    setHeightChanges(previous => ({ ...previous, [id]: height === section.height ? '' : `Высота ${section.height.replace('.', ',')} м недоступна для выбранного материала. Выбрано ${height.replace('.', ',')} м.` }));
+    if (id === 'first') setS(previous => ({ ...previous, material, height, gapCm: undefined }));
+    else updateSection(id, { material, height, gapCm: undefined });
+  };
   const updateSwingGate = (id: string, changes: Partial<SwingGate>) => setS(previous => ({ ...previous, extraSwingGates: (previous.extraSwingGates ?? []).map(gate => gate.id === id ? { ...gate, ...changes } : gate) }));
   const quote = useMemo(() => { return calculateQuote(s, prices); }, [s, prices]);
   const quoteImage = () => {
@@ -335,8 +355,9 @@ export default function Home() {
       return { item, title, details, height: Math.max(68, leftHeight) };
     });
     const headerHeight = 54;
+    const tableTop = 208;
     const footerHeight = 110;
-    const height = 166 + headerHeight + rows.reduce((sum, row) => sum + row.height, 0) + 72 + footerHeight;
+    const height = tableTop + headerHeight + rows.reduce((sum, row) => sum + row.height, 0) + 72 + footerHeight;
     canvas.width = width * scale;
     canvas.height = height * scale;
     context.scale(scale, scale);
@@ -348,13 +369,14 @@ export default function Home() {
     context.lineWidth = 2;
     context.strokeRect(padding, 28, tableWidth, height - 56);
     context.fillStyle = '#f8fbff';
-    context.fillRect(padding, 28, tableWidth, 138);
+    context.fillRect(padding, 28, tableWidth, tableTop - 28);
     context.strokeStyle = '#d5e7f9';
-    context.beginPath(); context.moveTo(padding, 166); context.lineTo(padding + tableWidth, 166); context.stroke();
+    context.beginPath(); context.moveTo(padding, tableTop); context.lineTo(padding + tableWidth, tableTop); context.stroke();
     context.fillStyle = '#43658c'; context.font = '700 19px Arial'; context.fillText('ПРЕДВАРИТЕЛЬНЫЙ РАСЧЁТ', padding + 24, 66);
     context.fillStyle = '#102d64'; context.font = '700 41px Arial'; context.fillText('Смета на устройство забора', padding + 24, 108);
     context.fillStyle = '#43658c'; context.font = '21px Arial'; context.fillText(`от ${new Date().toLocaleDateString('ru-RU')}`, padding + 24, 138);
-    let y = 166;
+    context.fillStyle = '#102d64'; context.font = '700 22px Arial'; context.fillText(lengthCaptionFor(s), padding + 24, 178);
+    let y = tableTop;
     context.fillStyle = '#d7e9fb'; context.fillRect(padding, y, tableWidth, headerHeight);
     context.fillStyle = '#102d64'; context.font = '700 19px Arial';
     const labels = ['Работы и материалы', 'Ед. изм.', 'Кол-во', 'Цена, руб.', 'Сумма, руб.'];
@@ -451,15 +473,25 @@ export default function Home() {
     return next;
   };
   const numericInput = (label: string, key: NumericKey, placeholder?: string) => <label>{label}<input id={'field-' + key} type="number" min={numericRules[key].min} step={numericRules[key].integer ? '1' : 'any'} inputMode={numericRules[key].integer ? 'numeric' : 'decimal'} placeholder={placeholder} value={numericValue(key)} onChange={event => updateNumber(key, event.target.value)} onBlur={() => normalizeInput(key)} /></label>;
+  const metalInputs = (material: Material, options: MetalOptions, onChange: (changes: MetalOptions) => void) => {
+    if (!material.startsWith('profile_') && !material.startsWith('picket_')) return null;
+    return <div className="grid">
+      <label>Толщина металла, мм<select value={options.thickness || '0.4'} onChange={event => onChange({ thickness: event.target.value as MetalOptions['thickness'] })}>{['0.4', '0.45', '0.5'].map(value => <option key={value} value={value}>{value.replace('.', ',')}</option>)}</select></label>
+      {material.startsWith('profile_') && <label>Профиль волны<select value={options.wave || 'С8'} onChange={event => onChange({ wave: event.target.value as MetalOptions['wave'] })}>{['С8', 'С20', 'С21'].map(value => <option key={value} value={value}>{value}</option>)}</select></label>}
+    </div>;
+  };
   const gapInput = (material: Material, value: number | '' | undefined, onChange: (gap: number | '') => void) => {
     const settings = gapSettingsFor(material);
     return settings && <label>Зазор, см<input type="number" min={settings.min} step={settings.step} inputMode="decimal" required value={value ?? settings.defaultValue} onChange={event => onChange(event.target.value === '' ? '' : Number(event.target.value))} onBlur={() => onChange(gapFor(material, value))} /></label>;
   };
-  const price = (label: string, key: 'fencePrice' | 'swingPrice' | 'slidingPrice' | 'wicketPrice' | 'deliveryPrice', placeholder: string) => <label>{label}<input id={'field-' + key} type="number" min="0" step="any" inputMode="decimal" placeholder={placeholder} value={numericValue(key)} onChange={event => updateNumber(key, event.target.value)} onBlur={() => normalizeInput(key)} /><span className="hint">Необязательно: пустое поле использует цену прайса или правило расчёта.</span></label>;
+  const priceEditor = (_heading: string, _manual: number, _automatic: number | null, _unit: string, input: ReactNode, _targeted = false, _applied?: number) => <div className="price-setting">
+    {input}<p className="hint">Необязательно: пустое поле использует цену прайса или правило расчёта.</p>
+  </div>;
+  const price = (label: string, key: 'fencePrice' | 'swingPrice' | 'slidingPrice' | 'wicketPrice' | 'deliveryPrice', placeholder: string, automatic: number | null, unit: string, targeted = false, applied?: number) => priceEditor(key === 'deliveryPrice' ? 'Доставка' : key === 'fencePrice' ? 'Цена за метр' : key === 'wicketPrice' ? 'Цена калитки' : 'Цена за комплект', s[key], automatic, unit, <label>{label}<input id={'field-' + key} type="number" min="0" step="any" inputMode="decimal" placeholder={placeholder} value={numericValue(key)} onChange={event => updateNumber(key, event.target.value)} onBlur={() => normalizeInput(key)} /></label>, targeted, applied);
   const needsManualPrice = (width: string, value: number) => !['3', '3.5', '4', '5'].includes(width) && value <= 0;
   const validationMessage = (next: State) => {
     if (sectionsFor(next).some(section => !Number.isFinite(Number(section.length)) || Number(section.length) <= 0)) return 'Введите длину каждого участка забора больше нуля.';
-    if (sectionsFor(next).some(section => sectionUnit(section, prices) <= 0)) return 'Для выбранного материала нет утверждённой цены. Укажите свою цену за метр.';
+    if (sectionsFor(next).some(section => sectionUnit(section, prices) <= 0)) return 'Для выбранного материала и высоты нет утверждённой цены. Укажите свою цену за метр.';
     if (next.targetTotal > 0) {
       const target = targetFor(next, fixedTotalFor(next, prices), prices);
       if (!target.ok) return target.message;
@@ -482,7 +514,7 @@ export default function Home() {
       }
       return;
     }
-    setS(normalizeMeshHeights({ ...initial, ...structuredClone(entry.state) })); setSavedPrices({ ...entry.prices }); setNumericDrafts({});
+    setS(normalizeMeshHeights({ ...initial, ...structuredClone(entry.state) })); setSavedPrices({ ...entry.prices }); setNumericDrafts({}); setHeightChanges({});
     setActiveId(copy ? null : entry.id); setSaveName(copy ? entry.name + ' — копия' : entry.name);
     setError(''); setResult(false); setLibraryOpen(false);
     setStorageMessage(copy ? 'Копия открыта. Исходный расчёт сохранён.' : `Открыт «${entry.name}». Используются сохранённые цены.`);
@@ -533,24 +565,41 @@ export default function Home() {
       {priceCheckMessage && <p role="status">{priceCheckMessage}</p>}
     </aside>
   </section>;
-  if (result) return <main className="result"><button className="back" onClick={() => setResult(false)}>‹ Изменить расчёт</button>{error && <p className="error" role="alert">{error}</p>}<article className="quote quote-table"><header><div><small>Предварительный расчёт</small><strong>Смета на устройство забора</strong><span>от {new Date().toLocaleDateString('ru-RU')}</span></div></header><div className="estimate-table" role="table" aria-label="Подробная смета"><div className="estimate-head" role="row"><span>Работы и материалы</span><span>Ед. изм.</span><span>Кол-во</span><span>Цена, руб.</span><span>Сумма, руб.</span></div>{quote.list.map((item, index) => <div className="estimate-row" role="row" key={index}><div><b>{item.title}</b>{item.details.length > 0 && <ul className="estimate-details">{item.details.map(detail => <li key={detail}>{detail}</li>)}</ul>}</div><span>{item.unit}</span><span>{item.quantity}</span><span>{money(item.unitPrice)}</span><b>{money(item.amount)}</b></div>)}<div className="estimate-total" role="row"><b>Итого</b><span>Включая материалы и работы</span><b>{money(quote.total)}</b></div></div><footer><b>Предварительная смета</b><p>Действует 7 календарных дней. Окончательная стоимость уточняется после выезда на объект.</p></footer></article><button className="primary" onClick={shareQuoteImage}>Поделиться сметой</button>{shareMessage && <p className="share-message" role="status">{shareMessage}</p>}<p>Смета использует прайс «Цены для Авито».</p>{savedArea}</main>;
+  if (result) return <main className="result">
+    <button className="back" onClick={() => setResult(false)}>‹ Изменить расчёт</button>
+    {error && <p className="error" role="alert">{error}</p>}
+    <article className="quote quote-table">
+      <header><div><small>Предварительный расчёт</small><strong>Смета на устройство забора</strong><span>от {new Date().toLocaleDateString('ru-RU')}</span><p className="quote-length-scope">{lengthCaptionFor(s)}</p></div></header>
+      <div className="estimate-table" role="table" aria-label="Подробная смета">
+        <div className="estimate-head" role="row">{['Работы и материалы', 'Ед. изм.', 'Кол-во', 'Цена, руб.', 'Сумма, руб.'].map(label => <span key={label} role="columnheader">{label}</span>)}</div>
+        {quote.list.map((item, index) => <div className="estimate-row" role="row" key={index}><div role="cell"><b>{item.title}</b>{item.details.length > 0 && <ul className="estimate-details">{item.details.map(detail => <li key={detail}>{detail}</li>)}</ul>}</div><span role="cell">{item.unit}</span><span role="cell">{item.quantity}</span><span role="cell">{money(item.unitPrice)}</span><b role="cell">{money(item.amount)}</b></div>)}
+        <div className="estimate-total" role="row"><b role="cell">Итого</b><span role="cell">Включая материалы и работы</span><b role="cell">{money(quote.total)}</b></div>
+      </div>
+      <footer><b>Предварительная смета</b><p>Действует 7 календарных дней. Окончательная стоимость уточняется после выезда на объект.</p></footer>
+    </article>
+    <button className="primary" onClick={shareQuoteImage}>Поделиться сметой</button>
+    {shareMessage && <p className="share-message" role="status">{shareMessage}</p>}
+    <p>Смета использует прайс «Цены для Авито».</p>{savedArea}
+  </main>;
   return <main className="app"><header className="head"><span className="mark">⌁</span><div><small>Локальный расчёт</small><h1>Смета забора</h1></div></header>
-    <section className="hero"><span>Предварительная смета</span><b>{prices ? money(quote.total) : 'Загрузка…'}</b></section><form onSubmit={submit}>
+    <section className="hero"><span>Предварительная смета</span><b>{prices ? money(quote.total) : 'Загрузка…'}</b></section><p className="length-scope-note">{LENGTH_SCOPE_NOTE}</p><form onSubmit={submit}>
     <section className="card mode-card"><small>Режим расчёта</small><label>Выберите режим<select value={s.mode} onChange={event => set('mode', event.target.value as State['mode'])}><option value="standard">Полная смета</option><option value="fence">Только забор</option></select></label><p className="hint">{s.mode === 'fence' ? 'В этом режиме не учитываются ворота, калитка и допработы. Доставка рассчитывается по длине участка.' : 'Настройте состав и при необходимости замените цены прайса своими.'}</p></section>
-    <section className="card fence-card"><small>01 · Участок забора</small><label>Материал<select value={s.material} onChange={event => { const material = event.target.value as Material; setS(previous => ({ ...previous, material, height: materials[material].heights[0], gapCm: undefined })); }}>{Object.entries(materials).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}</select></label><div className="grid"><label>Высота, м<select value={s.height} onChange={event => set('height', event.target.value)}>{materials[s.material].heights.map(height => <option key={height} value={height}>{height.replace('.', ',')}</option>)}</select></label>{numericInput('Длина, м', 'length')}</div>{gapInput(s.material, s.gapCm, gap => set('gapCm', gap))}{price('Своя цена забора за метр, руб.', 'fencePrice', 'Например, 2800')}</section>
+    <section className="card fence-card"><small>01 · Участок забора</small><label>Материал<select value={s.material} onChange={event => changeMaterial('first', event.target.value as Material)}>{Object.entries(materials).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}</select></label><div className="grid"><label>Высота, м<select value={s.height} onChange={event => { set('height', event.target.value); setHeightChanges(previous => ({ ...previous, first: '' })); }}>{materials[s.material].heights.map(height => <option key={height} value={height}>{height.replace('.', ',')}</option>)}</select></label>{numericInput('Длина, м', 'length')}</div>{heightChanges.first && <p className="height-change-note" role="status">{heightChanges.first}</p>}{metalInputs(s.material, s, changes => setS(previous => ({ ...previous, ...changes })))}{gapInput(s.material, s.gapCm, gap => set('gapCm', gap))}{price('Своя цена забора за метр, руб.', 'fencePrice', 'Например, 2800', rate(prices, materialPriceKey(s.material, s.height)), 'м.п.', quote.targetApplied && quote.targetLineIndex === 0, quote.list[0]?.unitPrice)}</section>
     {s.extraSections.map((section, index) => <section className="card fence-card" key={section.id}>
       <small>01 · Участок забора {index + 2}</small>
-      <label>Материал<select value={section.material} onChange={event => { const material = event.target.value as Material; updateSection(section.id, { material, height: materials[material].heights.includes(section.height as never) ? section.height : materials[material].heights[0], gapCm: undefined }); }}>{Object.entries(materials).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}</select></label>
+      <label>Материал<select value={section.material} onChange={event => changeMaterial(section.id, event.target.value as Material)}>{Object.entries(materials).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}</select></label>
       <div className="grid">
-        <label>Высота, м<select value={section.height} onChange={event => updateSection(section.id, { height: event.target.value })}>{materials[section.material].heights.map(height => <option key={height} value={height}>{height.replace('.', ',')}</option>)}</select></label>
+        <label>Высота, м<select value={section.height} onChange={event => { updateSection(section.id, { height: event.target.value }); setHeightChanges(previous => ({ ...previous, [section.id]: '' })); }}>{materials[section.material].heights.map(height => <option key={height} value={height}>{height.replace('.', ',')}</option>)}</select></label>
         <label>Длина, м<input type="number" min="1" step="1" inputMode="numeric" required value={section.length} onChange={event => updateSection(section.id, { length: event.target.value === '' ? '' : Number(event.target.value) })} /></label>
       </div>
+      {heightChanges[section.id] && <p className="height-change-note" role="status">{heightChanges[section.id]}</p>}
+      {metalInputs(section.material, section, changes => updateSection(section.id, changes))}
       {gapInput(section.material, section.gapCm, gap => updateSection(section.id, { gapCm: gap }))}
-      <label>Своя цена забора за метр, руб.<input type="number" min="0" step="any" inputMode="decimal" placeholder="По прайсу" value={section.fencePrice || ''} onChange={event => updateSection(section.id, { fencePrice: event.target.value === '' ? '' : Number(event.target.value) })} /><span className="hint">Необязательно: пустое поле использует цену прайса.</span></label>
+      {priceEditor('Цена за метр', Number(section.fencePrice) || 0, rate(prices, materialPriceKey(section.material, section.height)), 'м.п.', <label>Своя цена забора за метр, руб.<input type="number" min="0" step="any" inputMode="decimal" placeholder="По прайсу" value={section.fencePrice || ''} onChange={event => updateSection(section.id, { fencePrice: event.target.value === '' ? '' : Number(event.target.value) })} /></label>, quote.targetApplied && quote.targetLineIndex === index + 1, quote.list[index + 1]?.unitPrice)}
       <button type="button" className="reset" onClick={() => setS(previous => ({ ...previous, extraSections: previous.extraSections.filter(item => item.id !== section.id), targetSection: previous.targetSection === section.id ? 'first' : previous.targetSection }))}>Удалить участок {index + 2}</button>
     </section>)}
     <button type="button" className="reset" onClick={() => setS(previous => ({ ...previous, extraSections: [...previous.extraSections, { id: crypto.randomUUID(), material: 'picket_single', height: '2', length: '', fencePrice: '' }] }))}>+ Добавить участок забора</button>
-    <section className="card total-card"><small>Общий расчёт</small><p className="hint">Общая длина: {totalLengthFor(s)} м. Доставка рассчитывается один раз на все участки.</p>
+    <section className="card total-card"><small>Общий расчёт</small><p className="hint">{lengthCaptionFor(s)} Доставка рассчитывается один раз на все участки.</p>
       {numericInput('Желаемый итог всей сметы, руб.', 'targetTotal', 'Например, 100000')}
       {s.targetTotal > 0 && <>
         {s.extraSections.length > 0 && <label>Рассчитать цену за метр для участка<select value={s.targetSection} onChange={event => set('targetSection', event.target.value)}>{sectionsFor(s).map((section, index) => <option key={section.id} value={section.id}>Участок {index + 1} — {materials[section.material].label}</option>)}</select></label>}
@@ -561,24 +610,24 @@ export default function Home() {
     {s.mode === 'standard' && <><section className="card gates-card"><small>02 · Ворота и калитка</small>
       <label className="toggle-line"><input type="checkbox" checked={s.swingEnabled} onChange={event => set('swingEnabled', event.target.checked)} /><span>Добавить распашные ворота</span></label>
       {s.swingEnabled && <>
-        <fieldset className="swing-gate-fields" aria-label="Распашные ворота 1"><div className="grid gate-grid">{widths(s.swingWidth, 'swingWidth')}{numericInput('Количество распашных ворот', 'swingCount')}</div>{price('Своя цена распашных ворот за комплект, руб.', 'swingPrice', 'По прайсу')}{needsManualPrice(s.swingWidth, s.swingPrice) && <p className="price-warning">Для ширины {s.swingWidth.replace('.', ',')} м назначьте свою цену за комплект: автоматической цены нет.</p>}</fieldset>
+        <fieldset className="swing-gate-fields" aria-label="Распашные ворота 1"><div className="grid gate-grid">{widths(s.swingWidth, 'swingWidth')}{numericInput('Количество распашных ворот', 'swingCount')}</div>{price('Своя цена распашных ворот за комплект, руб.', 'swingPrice', 'По прайсу', swingUnitFor({ id: 'first', width: s.swingWidth, count: s.swingCount, price: 0 }, prices), 'комплект')}{needsManualPrice(s.swingWidth, s.swingPrice) && <p className="price-warning">Для ширины {s.swingWidth.replace('.', ',')} м назначьте свою цену за комплект: автоматической цены нет.</p>}</fieldset>
         {(s.extraSwingGates ?? []).map((gate, index) => <fieldset className="swing-gate-fields" key={gate.id} aria-label={'Распашные ворота ' + (index + 2)}>
           <div className="grid gate-grid">
             <label>Ширина, м<select value={gate.width} onChange={event => updateSwingGate(gate.id, { width: event.target.value })}>{['3', '3.5', '4', '4.5', '5', '5.5', '6'].map(width => <option key={width} value={width}>{width.replace('.', ',')}</option>)}</select></label>
             <label>Количество распашных ворот<input type="number" min="1" step="1" inputMode="numeric" value={gate.count} onChange={event => updateSwingGate(gate.id, { count: event.target.value === '' ? '' : Number(event.target.value) })} onBlur={() => updateSwingGate(gate.id, { count: gateCount(gate.count) })} /></label>
           </div>
-          <label>Своя цена распашных ворот за комплект, руб.<input type="number" min="0" step="any" inputMode="decimal" placeholder="По прайсу" value={gate.price || ''} onChange={event => updateSwingGate(gate.id, { price: event.target.value === '' ? '' : Number(event.target.value) })} /><span className="hint">Необязательно: пустое поле использует цену прайса или правило расчёта.</span></label>
+          {priceEditor('Цена за комплект', Number(gate.price) || 0, swingUnitFor({ ...gate, price: 0 }, prices), 'комплект', <label>Своя цена распашных ворот за комплект, руб.<input type="number" min="0" step="any" inputMode="decimal" placeholder="По прайсу" value={gate.price || ''} onChange={event => updateSwingGate(gate.id, { price: event.target.value === '' ? '' : Number(event.target.value) })} /></label>)}
           {swingUnitFor(gate, prices) === null && <p className="price-warning">Для ширины {gate.width.replace('.', ',')} м назначьте свою цену за комплект: автоматической цены нет.</p>}
           <button type="button" className="swing-gate-remove" aria-label={'Удалить распашные ворота ' + (index + 2)} onClick={() => setS(previous => ({ ...previous, extraSwingGates: (previous.extraSwingGates ?? []).filter(item => item.id !== gate.id) }))}>Удалить эти ворота</button>
         </fieldset>)}
         <button type="button" className="reset" onClick={() => setS(previous => ({ ...previous, extraSwingGates: [...(previous.extraSwingGates ?? []), { id: crypto.randomUUID(), width: '4', count: 1, price: '' }] }))}>+ Ещё распашные ворота</button>
       </>}
       <label className="toggle-line"><input type="checkbox" checked={s.slidingEnabled} onChange={event => { set('slidingEnabled', event.target.checked); if (event.target.checked) set('slidingWidth', '4'); }} /><span>Добавить откатные ворота</span></label>
-      {s.slidingEnabled && <><label className="toggle-line"><input type="checkbox" checked={s.slidingAutomation} onChange={event => set('slidingAutomation', event.target.checked)} /><span>Автоматика RTech 1000</span></label>{s.slidingAutomation && <p className="hint">Ворота с автоматикой: 4 м — 100 000 руб., 5 м — 110 000 руб. за штуку.</p>}<div className="grid gate-grid">{widths(s.slidingWidth, 'slidingWidth')}{numericInput('Количество откатных ворот', 'slidingCount')}</div>{price('Своя цена откатных ворот за комплект, руб.', 'slidingPrice', 'По прайсу')}{slidingUnitFor(s, prices) === null && <p className="price-warning">Для ширины {s.slidingWidth.replace('.', ',')} м назначьте свою цену за комплект: автоматической цены нет.</p>}</>}
+      {s.slidingEnabled && <><label className="toggle-line"><input type="checkbox" checked={s.slidingAutomation} onChange={event => set('slidingAutomation', event.target.checked)} /><span>Автоматика RTech 1000</span></label>{s.slidingAutomation && <p className="hint">Ворота с автоматикой: 4 м — 100 000 руб., 5 м — 110 000 руб. за штуку.</p>}<div className="grid gate-grid">{widths(s.slidingWidth, 'slidingWidth')}{numericInput('Количество откатных ворот', 'slidingCount')}</div>{price('Своя цена откатных ворот за комплект, руб.', 'slidingPrice', 'По прайсу', slidingUnitFor({ ...s, slidingPrice: 0 }, prices), 'комплект')}{slidingUnitFor(s, prices) === null && <p className="price-warning">Для ширины {s.slidingWidth.replace('.', ',')} м назначьте свою цену за комплект: автоматической цены нет.</p>}</>}
       <label>Калитка<select id="field-wicket" value={s.wicket} onChange={event => set('wicket', event.target.value as Wicket)}><option value="adjacent">Калитка рядом с воротами</option><option value="separate">Калитка отдельно стоящая</option><option value="none">Нет калитки</option></select></label>
-      {s.wicket !== 'none' && <>{numericInput('Количество калиток', 'wicketCount')}{price('Своя цена калитки за единицу, руб.', 'wicketPrice', 'По прайсу')}</>}
-    </section><section className="card extras-card"><small>03 · Дополнительно</small><div className="grid additional-grid">{numericInput('Удлинение столбов, м', 'extension')}{numericInput('Покраска каркаса, м', 'paint')}{numericInput('Забутовка щебнем на всю глубину, м', 'gravel')}{numericInput('Декоративная П-планка, м', 'pTrim')}</div>{price('Своя стоимость доставки, руб.', 'deliveryPrice', 'По метражу')}</section></>}
-    {s.mode === 'fence' && <section className="card delivery-card"><small>02 · Доставка</small>{price('Своя стоимость доставки, руб.', 'deliveryPrice', 'По метражу')}</section>}
-    {error && <p className="error" role="alert">{error}</p>}<button className="primary calc-submit">Показать результат →</button><button type="button" className="reset" onClick={() => { setS(initial); setNumericDrafts({}); setActiveId(null); setSavedPrices(null); setSaveName(''); setError(''); setStorageMessage(''); setDeleted(null); }}>Сбросить параметры</button><p className="hint reset-explanation">Вернуть начальные значения полей. Сохранённые сметы останутся.</p>
+      {s.wicket !== 'none' && <>{numericInput('Количество калиток', 'wicketCount')}{price('Своя цена калитки за единицу, руб.', 'wicketPrice', 'По прайсу', rate(prices, s.wicket === 'separate' ? 'wicket_separate' : 'wicket_adjacent'), 'шт.')}</>}
+    </section><section className="card extras-card"><small>03 · Дополнительно</small><details className="extras-options" open={s.extension > 0 || s.paint > 0 || s.gravel > 0 || s.pTrim > 0 || undefined}><summary>Дополнительные работы{[s.extension, s.paint, s.gravel, s.pTrim].filter(value => value > 0).length > 0 && <span> · выбрано {[s.extension, s.paint, s.gravel, s.pTrim].filter(value => value > 0).length}</span>}</summary><div className="grid additional-grid">{numericInput('Удлинение столбов, м', 'extension')}{numericInput('Покраска каркаса, м', 'paint')}{numericInput('Забутовка щебнем на всю глубину, м', 'gravel')}{numericInput('Декоративная П-планка, м', 'pTrim')}</div></details>{price('Своя стоимость доставки, руб.', 'deliveryPrice', 'По метражу', deliveryUnitFor(s, prices), 'рейс')}</section></>}
+    {s.mode === 'fence' && <section className="card delivery-card"><small>02 · Доставка</small>{price('Своя стоимость доставки, руб.', 'deliveryPrice', 'По метражу', deliveryUnitFor(s, prices), 'рейс')}</section>}
+    {error && <p className="error" role="alert">{error}</p>}<button className="primary calc-submit">Показать результат →</button><button type="button" className="reset" onClick={() => { setS(initial); setNumericDrafts({}); setActiveId(null); setSavedPrices(null); setSaveName(''); setError(''); setStorageMessage(''); setDeleted(null); setHeightChanges({}); }}>Сбросить параметры</button><p className="hint reset-explanation">Вернуть начальные значения полей. Сохранённые сметы останутся.</p>
   </form>{savedArea}<p className="note">Цены загружаются из таблицы «Цены для Авито». Данные расчёта остаются на устройстве.</p><details><summary>Как установить на iPhone</summary><p>Откройте сайт в Safari → «Поделиться» → «На экран Домой».</p></details></main>;
 }

@@ -26,11 +26,11 @@ assert.equal(fractional.fenceAmount, 240000);
 assert.ok(fractional.unitPrice > 2666 && fractional.unitPrice < 2667);
 for (const amount of [fractional.unitPrice, 2100, 17.5, 248000.25, 0]) {
   const display = money(amount).replace(/[\s\u00a0\u202f]/g, '');
-  assert.equal(Number(display.replace('руб.', '').replace(',', '.')), amount);
+  assert.equal(Number(display.replace('руб.', '')), Math.round(amount));
 }
 assert.ok(!source.includes('money(item.unitPrice,'));
 const screenshotCase = deriveFenceUnitPrice({ targetTotal: 70000, length: 22, fixedTotal: 6000 });
-assert.equal(money(screenshotCase.unitPrice).replace(/\s/g, ''), '2909,090909090909руб.');
+assert.equal(money(screenshotCase.unitPrice).replace(/\s/g, ''), '2909руб.');
 assert.equal(screenshotCase.fenceAmount, 64000);
 assert.equal(screenshotCase.unitPrice * 22, 64000);
-console.log('PASS: full-precision money display; exact target amounts preserved, including 22 m / 64,000 rubles');
+console.log('PASS: whole-ruble display; exact target amounts preserved, including 22 m / 64,000 rubles');
