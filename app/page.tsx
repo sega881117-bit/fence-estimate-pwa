@@ -49,7 +49,7 @@ const initial: State = {
   wicket: 'adjacent', wicketPrice: 0, wicketCount: 1, deliveryPrice: 0, extension: 0, paint: 0, gravel: 0, pTrim: 0,
 };
 const numericRules: Record<NumericKey, { min: number; integer?: boolean; blankWhenZero?: boolean }> = {
-  length: { min: 1, integer: true },
+  length: { min: 1, integer: true, blankWhenZero: true },
   fencePrice: { min: 0, blankWhenZero: true }, targetTotal: { min: 0, blankWhenZero: true }, swingPrice: { min: 0, blankWhenZero: true }, slidingPrice: { min: 0, blankWhenZero: true },
   swingCount: { min: 1, integer: true }, slidingCount: { min: 1, integer: true }, wicketCount: { min: 1, integer: true }, wicketPrice: { min: 0, blankWhenZero: true },
   deliveryPrice: { min: 0, blankWhenZero: true }, extension: { min: 0 }, paint: { min: 0 }, gravel: { min: 0 }, pTrim: { min: 0 },
@@ -169,17 +169,26 @@ const calculateQuote = (s: State, prices: PriceCatalog | null) => {
     const automaticDelivery = totalLength <= 60 ? rate(prices, 'delivery_0_60') : totalLength <= 120 ? rate(prices, 'delivery_61_120') : rate(prices, 'delivery_121_plus');
     const delivery = s.deliveryPrice > 0 ? s.deliveryPrice : automaticDelivery;
     list.push({ title: 'Доставка', details: ['доставка материалов и бригады.'], unit: 'рейс', quantity: 1, unitPrice: delivery, amount: delivery, manual: s.deliveryPrice > 0, requiresReview: s.deliveryPrice > 0 });
+    for (const line of list) line.amount = Math.round(line.amount);
     const fixedTotal = list.slice(sections.length).reduce((sum, item) => sum + item.amount, 0);
     let targetError = '';
     let targetApplied = false;
     if (s.targetTotal > 0) {
       const target = targetFor(s, fixedTotal, prices);
       if (target.ok) {
-        const fenceLine = list[Math.max(0, sections.findIndex(section => section.id === s.targetSection))];
-        fenceLine.unitPrice = target.unitPrice!;
-        fenceLine.amount = target.fenceAmount!;
-        fenceLine.manual = false;
-        fenceLine.requiresReview = false;
+        const index = Math.max(0, sections.findIndex(section => section.id === s.targetSection));
+        const fenceLine = list[index];
+        // Allocate whole metres between adjacent ruble rates so both the table and PNG add up.
+        const amount = Math.round(s.targetTotal) - list.reduce((sum, line, i) => i === index ? sum : sum + line.amount, 0);
+        if (amount < 0) return { list, total: list.reduce((sum, line) => sum + line.amount, 0), targetApplied: false, targetLineIndex: index, targetError: 'Желаемый итог меньше суммы остальных позиций.' };
+        const base = Math.floor(amount / fenceLine.quantity);
+        const extra = amount % fenceLine.quantity;
+        const regular = fenceLine.quantity - extra;
+        list[index] = { ...fenceLine, quantity: regular, unitPrice: base, amount: regular * base, manual: false, requiresReview: false };
+        if (extra > 0) {
+          list.splice(index + 1, 0, { ...list[index], title: 'Остаток метража того же участка', details: [],
+            quantity: extra, unitPrice: base + 1, amount: extra * (base + 1) });
+        }
         targetApplied = true;
       } else targetError = target.message ?? '';
     }
@@ -444,6 +453,7 @@ export default function Home() {
     }
   };
   const normalizeNumber = (key: NumericKey, raw: string) => {
+    if (key === 'length') return Number.isSafeInteger(Number(raw)) && Number(raw) > 0 ? Number(raw) : 0;
     const rule = numericRules[key];
     const value = Number(raw);
     if (!Number.isFinite(value)) return rule.min;
@@ -456,6 +466,7 @@ export default function Home() {
   };
   const updateNumber = (key: NumericKey, raw: string) => {
     setNumericDrafts(previous => ({ ...previous, [key]: raw }));
+    if (key === 'length') { set('length', normalizeNumber(key, raw)); return; }
     if (raw !== '' && Number.isFinite(Number(raw))) set(key, Number(raw) as State[typeof key]);
   };
   const normalizeInput = (key: NumericKey) => {
@@ -472,7 +483,7 @@ export default function Home() {
     next.extraSwingGates = (next.extraSwingGates ?? []).map(gate => ({ ...gate, count: gateCount(gate.count), price: Math.max(0, Number(gate.price) || 0) }));
     return next;
   };
-  const numericInput = (label: string, key: NumericKey, placeholder?: string) => <label>{label}<input id={'field-' + key} type="number" min={numericRules[key].min} step={numericRules[key].integer ? '1' : 'any'} inputMode={numericRules[key].integer ? 'numeric' : 'decimal'} placeholder={placeholder} value={numericValue(key)} onChange={event => updateNumber(key, event.target.value)} onBlur={() => normalizeInput(key)} /></label>;
+  const numericInput = (label: string, key: NumericKey, placeholder?: string) => <label>{label}<input id={'field-' + key} type="number" required={key === 'length'} min={numericRules[key].min} step={numericRules[key].integer ? '1' : 'any'} inputMode={numericRules[key].integer ? 'numeric' : 'decimal'} placeholder={placeholder} value={numericValue(key)} onChange={event => updateNumber(key, event.target.value)} onBlur={() => normalizeInput(key)} /></label>;
   const metalInputs = (material: Material, options: MetalOptions, onChange: (changes: MetalOptions) => void) => {
     if (!material.startsWith('profile_') && !material.startsWith('picket_')) return null;
     return <div className="grid">
@@ -490,11 +501,13 @@ export default function Home() {
   const price = (label: string, key: 'fencePrice' | 'swingPrice' | 'slidingPrice' | 'wicketPrice' | 'deliveryPrice', placeholder: string, automatic: number | null, unit: string, targeted = false, applied?: number) => priceEditor(key === 'deliveryPrice' ? 'Доставка' : key === 'fencePrice' ? 'Цена за метр' : key === 'wicketPrice' ? 'Цена калитки' : 'Цена за комплект', s[key], automatic, unit, <label>{label}<input id={'field-' + key} type="number" min="0" step="any" inputMode="decimal" placeholder={placeholder} value={numericValue(key)} onChange={event => updateNumber(key, event.target.value)} onBlur={() => normalizeInput(key)} /></label>, targeted, applied);
   const needsManualPrice = (width: string, value: number) => !['3', '3.5', '4', '5'].includes(width) && value <= 0;
   const validationMessage = (next: State) => {
-    if (sectionsFor(next).some(section => !Number.isFinite(Number(section.length)) || Number(section.length) <= 0)) return 'Введите длину каждого участка забора больше нуля.';
+    if (sectionsFor(next).some(section => !Number.isSafeInteger(Number(section.length)) || Number(section.length) <= 0)) return 'Укажите длину каждого участка в целых метрах от 1 м.';
     if (sectionsFor(next).some(section => sectionUnit(section, prices) <= 0)) return 'Для выбранного материала и высоты нет утверждённой цены. Укажите свою цену за метр.';
     if (next.targetTotal > 0) {
       const target = targetFor(next, fixedTotalFor(next, prices), prices);
       if (!target.ok) return target.message;
+      const targetError = calculateQuote(next, prices).targetError;
+      if (targetError) return targetError;
     }
     const unpricedSwingGate = next.mode === 'standard' ? swingGatesFor(next).find(gate => swingUnitFor(gate, prices) === null) : undefined;
     if (unpricedSwingGate) return `Для распашных ворот шириной ${unpricedSwingGate.width.replace('.', ',')} м укажите свою цену за комплект.`;
@@ -582,7 +595,7 @@ export default function Home() {
     <p>Смета использует прайс «Цены для Авито».</p>{savedArea}
   </main>;
   return <main className="app"><header className="head"><span className="mark">⌁</span><div><small>Локальный расчёт</small><h1>Смета забора</h1></div></header>
-    <section className="hero"><span>Предварительная смета</span><b>{prices ? money(quote.total) : 'Загрузка…'}</b></section><p className="length-scope-note">{LENGTH_SCOPE_NOTE}</p><form onSubmit={submit}>
+    <section className="hero"><span>Предварительная смета</span><b>{!prices ? 'Загрузка…' : sectionsFor(s).some(section => !Number(section.length)) ? '—' : money(quote.total)}</b></section><p className="length-scope-note">{LENGTH_SCOPE_NOTE}</p><form onSubmit={submit}>
     <section className="card mode-card"><small>Режим расчёта</small><label>Выберите режим<select value={s.mode} onChange={event => set('mode', event.target.value as State['mode'])}><option value="standard">Полная смета</option><option value="fence">Только забор</option></select></label><p className="hint">{s.mode === 'fence' ? 'В этом режиме не учитываются ворота, калитка и допработы. Доставка рассчитывается по длине участка.' : 'Настройте состав и при необходимости замените цены прайса своими.'}</p></section>
     <section className="card fence-card"><small>01 · Участок забора</small><label>Материал<select value={s.material} onChange={event => changeMaterial('first', event.target.value as Material)}>{Object.entries(materials).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}</select></label><div className="grid"><label>Высота, м<select value={s.height} onChange={event => { set('height', event.target.value); setHeightChanges(previous => ({ ...previous, first: '' })); }}>{materials[s.material].heights.map(height => <option key={height} value={height}>{height.replace('.', ',')}</option>)}</select></label>{numericInput('Длина, м', 'length')}</div>{heightChanges.first && <p className="height-change-note" role="status">{heightChanges.first}</p>}{metalInputs(s.material, s, changes => setS(previous => ({ ...previous, ...changes })))}{gapInput(s.material, s.gapCm, gap => set('gapCm', gap))}{price('Своя цена забора за метр, руб.', 'fencePrice', 'Например, 2800', rate(prices, materialPriceKey(s.material, s.height)), 'м.п.', quote.targetApplied && quote.targetLineIndex === 0, quote.list[0]?.unitPrice)}</section>
     {s.extraSections.map((section, index) => <section className="card fence-card" key={section.id}>
